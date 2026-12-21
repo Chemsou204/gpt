@@ -1,52 +1,78 @@
 import torch
-import matplotlib.pyplot as plt
+import torch.nn.functional as F
 
 words = open('names.txt').read().splitlines()
 
-N = torch.zeros((27, 27), dtype=torch.int32)
 chars = sorted(list(set(''.join(words))))
 stoi = {s: i+1 for i, s in enumerate(chars)}
 stoi['.'] = 0
 itos = {i: s for s, i in stoi.items()}
+vocab_size = len(stoi)
+
+block_size = 3
+X, Y = [], []
 
 for w in words:
-    chs = ['.'] + list(w) + ['.']
-    for ch1, ch2 in zip(chs, chs[1:]):
-        ix1 = stoi[ch1]
-        ix2 = stoi[ch2]
-        N[ix1, ix2] += 1
+    context = [0] * block_size
+    for ch in w + '.':
+        ix = stoi[ch]
+        X.append(context)
+        Y.append(ix)
+        context = context[1:] + [ix]
 
-g = torch.Generator().manual_seed(2147483647)
-P = N.float()
-P /= P.sum(1 ,keepdim= True)
+X = torch.tensor(X)
+Y = torch.tensor(Y)
 
-for i in range(40):
-    out = []
-    ix = 0
-    while True:
-        ix = torch.multinomial(P[ix], num_samples=1, replacement=True, generator=g).item()
-        if ix == 0:
-            break
-        out.append(itos[ix])
+n = len(X)
+n_train = int(0.8 * n)
 
-    print(''.join(out))
+perm = torch.randperm(n)
+X = X[perm]
+Y = Y[perm]
 
+X_train, Y_train = X[:n_train], Y[:n_train]
+X_test, Y_test = X[n_train:], Y[n_train:]
 
+print(f"Training examples: {len(X_train)}")
+print(f"Test examples: {len(X_test)}")
 
-loglikelihood = 0.0
-n = 0
+C = torch.randn((vocab_size, 10), requires_grad=True)
+W1 = torch.randn((block_size * 10, 200), requires_grad=True)
+b1 = torch.randn(200, requires_grad=True)
+W2 = torch.randn((200, vocab_size), requires_grad=True)
+b2 = torch.randn(vocab_size, requires_grad=True)
 
-for w in words[:5]:
-    chs = ['.'] + list(w) + ['.']
-    for ch1, ch2 in zip(chs, chs[1:]):
-        ix1 = stoi[ch1]
-        ix2 = stoi[ch2]
-        prob = P[ix1, ix2]
-        logprob = torch.log(prob)
-        loglikelihood += logprob
-        n += 1
+parameters = [C, W1, b1, W2, b2]
 
-    
-nll = -loglikelihood
-AVG_NLL = nll / n
-print(f"Average negative log-likelihood: {AVG_NLL}")
+for i in range(200000):
+
+    if i < 100000:
+        lr = 0.01
+    else:
+        lr = 0.001
+
+    ix = torch.randint(0, X_train.shape[0], (64,))
+    Xb, Yb = X_train[ix], Y_train[ix]
+
+    emb = C[Xb]
+    x_flat = emb.view(-1, 30)
+    h1 = torch.tanh(x_flat @ W1 + b1)
+    logits = h1 @ W2 + b2
+    loss = F.cross_entropy(logits, Yb)
+
+    for p in parameters:
+        p.grad = None
+    loss.backward()
+
+    for p in parameters:
+        p.data -= lr * p.grad
+
+    if i % 25000 == 0:
+        with torch.no_grad():
+            emb_test = C[X_test]
+            x_flat_test = emb_test.view(-1, 30)
+            h1_test = torch.tanh(x_flat_test @ W1 + b1)
+            logits_test = h1_test @ W2 + b2
+            test_loss = F.cross_entropy(logits_test, Y_test)
+        
+        print(f"Step {i}, Train Loss: {loss.item():.4f}, Test Loss: {test_loss.item():.4f}")
